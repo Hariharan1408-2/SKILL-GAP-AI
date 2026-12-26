@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skill Gap AI</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Manrope:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+<aside><h1>Skill Gap AI</h1><nav></nav></aside>
+<main>
+<section id="Resume">
+  <h2>Find the gap between you and your dream job</h2>
+  <small>Upload a PDF, image or text resume (under 3 MB).</small>
+  <input type="file" id="resume" accept=".pdf,.txt,image/*">
+  <input id="role" placeholder="Target job, for example Java Developer">
+  <button id="analyzeBtn">Analyze my resume</button>
+  <div id="report"></div>
+</section>
+<section id="Coach">
+  <h2>Your AI coach</h2>
+  <small>It picks the next step, teaches, tests and re-teaches until you score 70% or more.</small>
+  <p><button id="runBtn">Run next coach step</button></p>
+  <div id="mastery"></div><div class="out" id="work"></div>
+  <h3>Coach decisions</h3><div id="log"></div>
+</section>
+<section id="Aptitude">
+  <h2>Aptitude practice</h2>
+  <button id="aptBtn">Start aptitude quiz</button><div id="apt"></div>
+</section>
+<section id="Notes">
+  <h2>Short exam notes</h2>
+  <input type="file" id="notes" accept=".pdf,.txt,image/*">
+  <button id="notesBtn">Make exam notes</button><div class="out" id="short"></div>
+</section>
+<section id="Tutor">
+  <h2>Exam tutor</h2>
+  <div class="out" id="chat"></div>
+  <input id="msg" placeholder="Ask an exam question"><button id="sendBtn">Send</button>
+</section>
+</main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const md = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
+let S = {gaps: [], log: []};
+try { S = JSON.parse(localStorage.getItem("skillgap")) || S; } catch {}
+const save = () => { try { localStorage.setItem("skillgap", JSON.stringify(S)); } catch {} };
+
+async function ask(task, data, file) {
+  const r = await fetch("/api/agent", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({task, data, file})});
+  const d = await r.json().catch(() => ({error: "Server error. Check the Vercel deployment."}));
+  if (!r.ok) throw new Error(d.error);
+  return d.result;
+}
+async function busy(btn, out, fn) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = "Thinking…";
+  try { await fn(); } catch (e) { out.innerHTML = `<div class="box">${esc(e.message)}<br>Please try again.</div>`; }
+  btn.disabled = false; btn.textContent = label;
+}
+function readFile(input) {
+  const f = input.files[0];
+  if (!f) return Promise.reject(new Error("Choose a file first."));
+  if (f.size > 3e6) return Promise.reject(new Error("File must be under 3 MB."));
+  return new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok({type: f.type || "text/plain", data: r.result.split(",")[1]}); r.onerror = () => no(new Error("Could not read the file.")); r.readAsDataURL(f); });
+}
+
+const tabs = ["Resume", "Coach", "Aptitude", "Notes", "Tutor"];
+function show(name) {
+  tabs.forEach(t => $(t).classList.toggle("on", t === name));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.textContent === name));
+}
+tabs.forEach(t => { const b = document.createElement("button"); b.textContent = t; b.onclick = () => show(t); document.querySelector("nav").append(b); });
+
+function draw() {
+  if (S.jobs) $("report").innerHTML = `<div class="ring" style="--p:${+S.readiness || 0}">${+S.readiness || 0}%</div><small>Job readiness (AI estimate)</small>
+    <p>${(S.skills || []).map(s => `<span class="chip">${esc(s)}</span>`).join("")}</p><h3>Matching roles</h3>` +
+    S.jobs.map(j => { const q = encodeURIComponent(j.title); return `<div class="box"><b>${esc(j.title)}</b> (${+j.match}% match)<br><small>Missing: ${esc((j.missing || []).join(", "))}</small><br>
+    <a target="_blank" rel="noopener" href="https://www.linkedin.com/jobs/search/?keywords=${q}&location=India">Search LinkedIn</a><a target="_blank" rel="noopener" href="https://www.google.com/search?q=${q}+fresher+jobs+India">Search Google</a></div>`; }).join("") +
+    `<h3>Resume tips</h3>${(S.tips || []).map(t => `<div class="box">${esc(t)}</div>`).join("")}`;
+  $("mastery").innerHTML = S.gaps.length ? S.gaps.map(g => `<div>${esc(g.topic)} <small>${g.score == null ? "not tested" : g.score + "%"}</small><progress max="100" value="${g.score || 0}"></progress></div>`).join("") : "<div class='box'>Analyze your resume first.</div>";
+  $("log").innerHTML = S.log.slice(-6).reverse().map(l => `<div class="box">${esc(l)}</div>`).join("");
+}
+
+function quiz(el, questions, done) {
+  const id = "q" + Date.now();
+  el.innerHTML = questions.map((q, i) => `<div class="box"><b>${i + 1}. ${esc(q.q)}</b>${q.options.map((o, j) => `<label><input type="radio" name="${id}${i}" value="${j}"> ${esc(o)}</label>`).join("")}<small hidden>${esc(q.why)}</small></div>`).join("") + "<button>Submit answers</button><div></div>";
+  const btn = el.querySelector(":scope > button");
+  btn.onclick = () => {
+    let right = 0;
+    questions.forEach((q, i) => {
+      const pick = el.querySelector(`input[name="${id}${i}"]:checked`);
+      const ok = pick && +pick.value === +q.answer; if (ok) right++;
+      const why = el.querySelectorAll(".box small")[i]; why.hidden = false;
+      why.textContent = `${ok ? "Correct" : "Answer: " + q.options[q.answer]}. ${q.why}`;
+    });
+    btn.disabled = true;
+    const score = Math.round(right / questions.length * 100);
+    el.lastElementChild.innerHTML = `<div class="box"><b>Score: ${score}%</b></div>`;
+    done && done(score);
+  };
+}
+
+$("analyzeBtn").onclick = e => busy(e.target, $("report"), async () => {
+  const r = await ask("analyze", {role: $("role").value}, await readFile($("resume")));
+  S = {...r, gaps: r.gaps || [], log: ["Read your resume and found " + (r.gaps || []).length + " skill gaps."]};
+  save(); $("work").innerHTML = ""; draw();
+});
+
+$("runBtn").onclick = e => busy(e.target, $("work"), async () => {
+  if (!S.gaps.length) return show("Resume");
+  const state = S.gaps.map(({topic, score, lesson}) => ({topic, score: score ?? null, lessonDone: !!lesson}));
+  const d = await ask("decide", {state});
+  S.log.push(`${d.action} ${d.topic || ""}: ${d.reason}`);
+  const g = S.gaps.find(x => x.topic === d.topic) || S.gaps.find(x => !(x.score >= 70));
+  if (d.action === "done" || !g) { $("work").innerHTML = "<div class='box'>All topics mastered. Now apply for the matching roles.</div>"; }
+  else if (d.action === "lesson") {
+    const text = await ask("lesson", {topic: g.topic, retry: g.score != null});
+    g.lesson = true; $("work").innerHTML = `<div class="box">${md(text).replace(/\n/g, "<br>")}</div><small>Read it, then run the next step for your quiz.</small>`;
+  } else {
+    const r = await ask("quiz", {topic: g.topic, level: g.score >= 50 ? "medium" : "easy"});
+    quiz($("work"), r.questions, score => { g.score = score; g.lesson = score >= 70; S.log.push(`${g.topic}: scored ${score}%, ${score >= 70 ? "mastered" : "will teach again"}.`); save(); draw(); });
+  }
+  save(); draw();
+});
+
+$("aptBtn").onclick = e => busy(e.target, $("apt"), async () => {
+  const r = await ask("quiz", {topic: "placement aptitude: quantitative, logical reasoning and verbal"});
+  quiz($("apt"), r.questions);
+});
+$("notesBtn").onclick = e => busy(e.target, $("short"), async () => {
+  $("short").innerHTML = md(await ask("notes", {}, await readFile($("notes"))));
+});
+const history = [], turns = [];
+$("sendBtn").onclick = e => {
+  const q = $("msg").value.trim(); if (!q) return;
+  turns.push(`<div class="box"><b>You:</b> ${esc(q)}</div>`); $("chat").innerHTML = turns.join(""); $("msg").value = "";
+  busy(e.target, $("chat"), async () => {
+    const a = await ask("chat", {history: [...history, "Student: " + q].slice(-8).join("\n")});
+    history.push("Student: " + q, "Tutor: " + a);
+    turns.push(`<div class="box">${md(a).replace(/\n/g, "<br>")}</div>`); $("chat").innerHTML = turns.join("");
+  });
+};
+$("msg").onkeydown = e => { if (e.key === "Enter" && !$("sendBtn").disabled) $("sendBtn").click(); };
+show("Resume"); draw();
+</script>
+<script src="features.js"></script>
+</body>
+</html>
